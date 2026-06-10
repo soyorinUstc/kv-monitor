@@ -1,0 +1,30 @@
+# KV Monitor default configuration
+# Edit weights to tune heat score components (must sum to 1.0)
+
+[weights]
+alpha = 0.35    # attention_salience
+beta = 0.20     # recency (time decay)
+gamma = 0.25    # sharing_degree (prefix cache)
+delta = 0.10     # position_bias (sink + recency)
+epsilon = 0.10   # layer_significance
+
+[policy]
+target_pressure = 0.75
+min_pressure = 0.30
+max_pressure = 0.95
+theta_hot_default = 0.70
+theta_warm_default = 0.30
+pid_kp = 1.2
+pid_ki = 0.05
+pid_kd = 0.1
+
+[zmq]
+events_address = ""
+metrics_url = "http://localhost:8000/metrics"
+auto_discover = true
+
+[export]
+output_path = ""
+format = "json"
+snapshot_interval_steps = 1
+top_n_blocks = 20
