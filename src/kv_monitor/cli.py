@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 import time
 from pathlib import Path
@@ -73,6 +74,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
                 gpu_capacity=sim_config.num_blocks,
                 cpu_capacity=sim_config.num_blocks * 2,
                 backend=backend_name,
+                slab_blocks=getattr(args, "slab_blocks", 256),
             )
 
     import math
@@ -213,10 +215,20 @@ def cmd_monitor(args: argparse.Namespace) -> int:
                 gpu_capacity=total_blocks,
                 cpu_capacity=total_blocks * 2,
                 backend=backend_name,
+                slab_blocks=getattr(args, "slab_blocks", 256),
             )
 
     exporter = Exporter(format=args.format, top_n=getattr(args, "top_n", 20))
     snapshots: list = []
+    shutdown_flag = False
+
+    def _handle_signal(signum, frame):
+        nonlocal shutdown_flag
+        shutdown_flag = True
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    max_snaps = getattr(args, "max_snapshots", 0)
 
     try:
         mode_parts = ["Prometheus"]
@@ -232,6 +244,10 @@ def cmd_monitor(args: argparse.Namespace) -> int:
         last_flush = time.time()
 
         while True:
+            if shutdown_flag:
+                break
+            if max_snaps > 0 and len(snapshots) >= max_snaps:
+                break
             time.sleep(0.1)
 
             if time.time() - last_flush >= args.snapshot_seconds:
@@ -241,6 +257,13 @@ def cmd_monitor(args: argparse.Namespace) -> int:
 
                 theta_hot, theta_warm = policy.update(state.kv_cache_pressure)
                 snap = calculator.snapshot(state, theta_hot, theta_warm)
+
+                if engine and tier_tracker:
+                    plan = engine.plan(snap)
+                    snap.migration_plan = plan
+                    if allocator:
+                        report = allocator.execute(plan)
+                        snap.allocator_metrics = report.metrics
 
                 migr_info = ""
                 if engine and tier_tracker:
@@ -293,11 +316,6 @@ def cmd_monitor(args: argparse.Namespace) -> int:
                 if args.format in ("table",):
                     exporter.export([snap])
 
-                if args.output:
-                    with open(args.output, "w", encoding="utf-8") as f:
-                        exp = Exporter(format="json", top_n=getattr(args, "top_n", 20))
-                        exp.export(snapshots, f)
-
     except KeyboardInterrupt:
         print("\nShutting down...", file=sys.stderr)
     finally:
@@ -305,6 +323,12 @@ def cmd_monitor(args: argparse.Namespace) -> int:
         collector.stop()
         if subscriber:
             subscriber.stop()
+
+        if args.output and snapshots:
+            with open(args.output, "w", encoding="utf-8") as f:
+                exp = Exporter(format="json", top_n=getattr(args, "top_n", 20))
+                exp.export(snapshots, f)
+            print(f"Exported {len(snapshots)} snapshots to {args.output}", file=sys.stderr)
 
     return 0
 
@@ -335,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     sim_parser.add_argument("--config", type=str, default=None, help="TOML config for heat weights")
     sim_parser.add_argument("--with-migration", action="store_true", default=False, help="Enable migration planning (Task 2)")
     sim_parser.add_argument("--with-allocator", action="store_true", default=False, help="Enable storage allocator (Task 3)")
+    sim_parser.add_argument("--slab-blocks", type=int, default=256, help="Blocks per slab for allocator")
     sim_parser.add_argument("--sim-backend", action="store_true", default=False, help="Force simulation backend (default: auto-detect CUDA)")
 
     mon_parser = sub.add_parser("monitor", help="Monitor a running vLLM instance")
@@ -352,7 +377,9 @@ def main(argv: list[str] | None = None) -> int:
     mon_parser.add_argument("--config", type=str, default=None, help="TOML config file")
     mon_parser.add_argument("--with-migration", action="store_true", default=False, help="Enable migration planning (Task 2)")
     mon_parser.add_argument("--with-allocator", action="store_true", default=False, help="Enable storage allocator (Task 3)")
+    mon_parser.add_argument("--slab-blocks", type=int, default=256, help="Blocks per slab for allocator")
     mon_parser.add_argument("--sim-backend", action="store_true", default=False, help="Force simulation backend (default: auto-detect CUDA)")
+    mon_parser.add_argument("--max-snapshots", type=int, default=0, help="Auto-exit after N snapshots (0=run forever)")
 
     args = parser.parse_args(argv)
 

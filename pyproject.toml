@@ -22,7 +22,8 @@ prometheus = ["prometheus-client>=0.18", "aiohttp>=3.9"]
 cuda = ["cupy-cuda12x"]
 server = ["vllm", "cupy-cuda12x"]
 dev = ["pytest"]
-all = ["kv-monitor[zmq,prometheus,cuda,server,dev]"]
+benchmark = ["matplotlib>=3.8", "datasets>=2.14", "requests>=2.28", "scipy>=1.11", "tqdm>=4.66"]
+all = ["kv-monitor[zmq,prometheus,cuda,server,dev,benchmark]"]
 
 [project.scripts]
 kv-monitor = "kv_monitor.cli:main"

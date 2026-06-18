@@ -99,9 +99,11 @@ class HeatSnapshot:
     timestamp: float
     blocks: list[HeatResult]
     summary: SnapshotSummary
+    migration_plan: Optional[MigrationPlan] = None
+    allocator_metrics: Optional[AllocatorMetrics] = None
 
     def to_dict(self) -> dict:
-        return {
+        d: dict = {
             "step": self.step,
             "timestamp": self.timestamp,
             "blocks": [
@@ -133,6 +135,30 @@ class HeatSnapshot:
                 "theta_warm": round(self.summary.theta_warm, 4),
             },
         }
+        if self.migration_plan is not None:
+            ts = self.migration_plan.tier_snapshot
+            d["migration_plan"] = {
+                "promote_count": len(self.migration_plan.promote_to_gpu),
+                "demote_to_cpu_count": len(self.migration_plan.demote_to_cpu),
+                "demote_to_nvme_count": len(self.migration_plan.demote_to_nvme),
+                "gpu_used": ts.gpu_used,
+                "cpu_used": ts.cpu_used,
+                "nvme_used": ts.nvme_used,
+                "gpu_capacity": ts.gpu_capacity,
+                "cpu_capacity": ts.cpu_capacity,
+            }
+        if self.allocator_metrics is not None:
+            d["allocator_metrics"] = {
+                "gpu_frag_pct": self.allocator_metrics.gpu_frag_pct,
+                "cpu_frag_pct": self.allocator_metrics.cpu_frag_pct,
+                "nvme_frag_pct": self.allocator_metrics.nvme_frag_pct,
+                "migration_stall_us": self.allocator_metrics.migration_stall_us,
+                "migration_bandwidth_gbps": self.allocator_metrics.migration_bandwidth_gbps,
+                "slab_count_gpu": self.allocator_metrics.slab_count_gpu,
+                "slab_count_cpu": self.allocator_metrics.slab_count_cpu,
+                "slab_count_nvme": self.allocator_metrics.slab_count_nvme,
+            }
+        return d
 
 
 @dataclass
