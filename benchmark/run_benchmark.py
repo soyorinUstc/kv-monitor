@@ -77,6 +77,7 @@ def run_benchmark(
     prompts_per_task: int,
     cooldown_s: int,
     gap_s: float,
+    prefix_mode: bool = False,
 ) -> dict:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     all_prompts: list[dict] = []
@@ -89,7 +90,13 @@ def run_benchmark(
     random.seed(42)
     random.shuffle(all_prompts)
 
-    print(f"Running {len(all_prompts)} prompts (concurrent={concurrent}, max_tokens={max_tokens})",
+    shared_prefix = ""
+    if prefix_mode:
+        shared_prefix = all_prompts[0]["prompt"]
+        for p in all_prompts:
+            p["prompt"] = shared_prefix + " " + p["prompt"]
+
+    print(f"Running {len(all_prompts)} prompts (concurrent={concurrent}, max_tokens={max_tokens}, prefix_mode={prefix_mode})",
           file=sys.stderr)
 
     results: list[dict] = []
@@ -168,6 +175,7 @@ def main() -> None:
     parser.add_argument("--prompts-per-task", type=int, default=25)
     parser.add_argument("--cooldown", type=int, default=60, help="Seconds to wait after all requests")
     parser.add_argument("--gap", type=float, default=1.0, help="Seconds between submissions")
+    parser.add_argument("--prefix-mode", action="store_true", default=False, help="Two-phase: all prompts share first prompt's prefix for warmup testing")
     parser.add_argument("--quick", action="store_true", help="Quick test: 2 prompts, 2 concurrent")
     args = parser.parse_args()
 
@@ -187,6 +195,7 @@ def main() -> None:
         prompts_per_task=args.prompts_per_task,
         cooldown_s=args.cooldown,
         gap_s=args.gap,
+        prefix_mode=args.prefix_mode,
     )
 
 

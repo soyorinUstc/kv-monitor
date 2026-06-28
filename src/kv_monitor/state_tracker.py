@@ -58,6 +58,8 @@ class StateTracker:
         sequence_length: int,
         owner_request_id: str,
         is_shared: bool = False,
+        head_id: int = 0,
+        num_kv_heads: int = 32,
     ) -> BlockState:
         if block_id in self.blocks:
             block = self.blocks[block_id]
@@ -86,6 +88,9 @@ class StateTracker:
                 is_recent=False,
                 last_access_step=self.current_step,
                 access_count_ema=1.0,
+                decay_lambda=0.03 - 0.025 * (layer_id / max(self.num_layers - 1, 1)),
+                head_id=head_id,
+                num_kv_heads=num_kv_heads,
                 owner_request_id=owner_request_id,
                 owner_status=self.requests.get(
                     owner_request_id, RequestStatus.WAITING

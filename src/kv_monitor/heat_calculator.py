@@ -117,8 +117,15 @@ class HeatCalculator:
         self, block: BlockState, current_step: int
     ) -> tuple[float, str]:
         idle = max(0, current_step - block.last_access_step)
-        raw = math.exp(-self._lambda_decay * idle)
-        detail = f"idle_steps: {idle}, decay: {raw:.3f}"
+        lam = block.decay_lambda if block.decay_lambda > 0 else self._lambda_decay
+        # head factor: heads 0-3 fast decay, heads 12-15 slow decay
+        head_factor = 1.0
+        if block.num_kv_heads > 1:
+            head_ratio = block.head_id / max(block.num_kv_heads - 1, 1)
+            head_factor = 0.17 + 0.83 * (1.0 - head_ratio)  # [0.17, 1.0]
+        effective_lam = lam * 0.7 + lam * head_factor * 0.3
+        raw = math.exp(-effective_lam * idle)
+        detail = f"idle_steps: {idle}, decay: {raw:.3f}, lam_layer: {lam:.4f}, lam_eff: {effective_lam:.4f}"
         return raw, detail
 
     def _compute_sharing(self, block: BlockState) -> tuple[float, str]:

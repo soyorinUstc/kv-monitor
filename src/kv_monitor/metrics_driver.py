@@ -30,12 +30,14 @@ class MetricsDriver:
         num_layers: int = 32,
         block_size: int = 16,
         estimated_total_blocks: int = 4096,
+        num_kv_heads: int = 32,
     ) -> None:
         self.collector = metrics_collector
         self.state = state_tracker
         self.num_layers = num_layers
         self.block_size = block_size
         self.estimated_total = estimated_total_blocks
+        self.num_kv_heads = num_kv_heads
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -43,6 +45,7 @@ class MetricsDriver:
         self._next_block_id: int = 0
         self._assumed_seq_len: int = 256
         self._request_queue: list[str] = []
+        self._tick_counter: int = 0
 
     def set_assumed_seq_len(self, tokens: int) -> None:
         self._assumed_seq_len = tokens
@@ -76,6 +79,17 @@ class MetricsDriver:
         elif current_running < self._prev_running:
             self._on_requests_finished(self._prev_running - current_running)
 
+        self._tick_counter += 1
+        if self._tick_counter % 20 == 0:  # every ~10s
+            running = int(stats.get("running", 1))
+            usage = stats.get("kv_cache_usage", 0.01)
+            active_blocks = len(self.state.get_active_blocks())
+            if running > 0 and active_blocks > 0:
+                blocks_per_req = active_blocks / running / self.num_layers
+                new_seq = max(64, int(blocks_per_req * self.block_size * self.num_layers / max(running, 1)))
+                new_seq = min(new_seq, 16384)
+                self._assumed_seq_len = int(self._assumed_seq_len * 0.7 + new_seq * 0.3)
+
         self.state.advance_step()
         self._prev_running = current_running
 
@@ -96,6 +110,8 @@ class MetricsDriver:
                         sequence_length=self._assumed_seq_len,
                         owner_request_id=req_name,
                         is_shared=False,
+                        head_id=layer_id % max(self.num_kv_heads, 1),
+                        num_kv_heads=self.num_kv_heads,
                     )
 
     def _on_requests_finished(self, count: int) -> None:

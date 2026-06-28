@@ -33,11 +33,15 @@ class MigrationEngine:
         tier_tracker: TierTracker,
         emergency_pressure: float = 0.90,
         max_migrations_per_cycle: int = 64,
+        nvme_quota: int | None = None,
     ) -> None:
         self.tiers = tier_tracker
         self.emergency_pressure = emergency_pressure
         self.max_migrations = max_migrations_per_cycle
-        self._nvme_quota: int = max(1, max_migrations_per_cycle // 2)
+        self._nvme_quota: int = (
+            nvme_quota if nvme_quota is not None
+            else max(1, max_migrations_per_cycle // 2)
+        )
 
     def plan(self, snapshot: HeatSnapshot) -> MigrationPlan:
         self.tiers.tick_cooling_off()

@@ -35,6 +35,7 @@ class MetricsCollector:
         self.last_kv_cache_usage: float = 0.0
         self.last_prefix_queries: float = 0.0
         self.last_prefix_hits: float = 0.0
+        self.last_cache_hit_rate: float = 0.0
         self._scrapes: int = 0
         self._errors: int = 0
 
@@ -61,6 +62,7 @@ class MetricsCollector:
                 "kv_cache_usage": self.last_kv_cache_usage,
                 "prefix_queries": self.last_prefix_queries,
                 "prefix_hits": self.last_prefix_hits,
+                "cache_hit_rate": self.last_cache_hit_rate,
                 "scrapes": self._scrapes,
                 "errors": self._errors,
             }
@@ -101,6 +103,8 @@ class MetricsCollector:
                 self.last_prefix_queries = prefix_queries
             if prefix_hits is not None:
                 self.last_prefix_hits = prefix_hits
+            if self.last_prefix_queries > 0:
+                self.last_cache_hit_rate = self.last_prefix_hits / self.last_prefix_queries
 
         self.state.set_kv_cache_pressure(self.last_kv_cache_usage)
 

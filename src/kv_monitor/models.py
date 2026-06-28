@@ -36,6 +36,9 @@ class BlockState:
 
     last_access_step: int = 0
     access_count_ema: float = 0.0
+    decay_lambda: float = 0.0     # 0 = use global; >0 = per-layer decay rate
+    head_id: int = 0
+    num_kv_heads: int = 32
 
     owner_request_id: str = ""
     owner_status: RequestStatus = RequestStatus.WAITING
@@ -157,6 +160,26 @@ class HeatSnapshot:
                 "slab_count_gpu": self.allocator_metrics.slab_count_gpu,
                 "slab_count_cpu": self.allocator_metrics.slab_count_cpu,
                 "slab_count_nvme": self.allocator_metrics.slab_count_nvme,
+                "slab_util_std_gpu": self.allocator_metrics.slab_util_std_gpu,
+                "slab_util_std_cpu": self.allocator_metrics.slab_util_std_cpu,
+                "slab_util_std_nvme": self.allocator_metrics.slab_util_std_nvme,
+                "wasted_slabs_gpu": self.allocator_metrics.wasted_slabs_gpu,
+                "wasted_slabs_cpu": self.allocator_metrics.wasted_slabs_cpu,
+                "wasted_slabs_nvme": self.allocator_metrics.wasted_slabs_nvme,
+                "compaction_savings_gpu": self.allocator_metrics.compaction_savings_gpu,
+                "compaction_savings_cpu": self.allocator_metrics.compaction_savings_cpu,
+                "compaction_savings_nvme": self.allocator_metrics.compaction_savings_nvme,
+                "largest_hole_gpu": self.allocator_metrics.largest_hole_gpu,
+                "largest_hole_cpu": self.allocator_metrics.largest_hole_cpu,
+                "largest_hole_nvme": self.allocator_metrics.largest_hole_nvme,
+                "slab_util_hist_gpu": self.allocator_metrics.slab_util_hist_gpu,
+                "slab_util_hist_cpu": self.allocator_metrics.slab_util_hist_cpu,
+                "slab_util_hist_nvme": self.allocator_metrics.slab_util_hist_nvme,
+                "cache_hit_rate": self.allocator_metrics.cache_hit_rate,
+                "avg_save_latency_us": self.allocator_metrics.avg_save_latency_us,
+                "avg_load_latency_us": self.allocator_metrics.avg_load_latency_us,
+                "max_save_latency_us": self.allocator_metrics.max_save_latency_us,
+                "max_load_latency_us": self.allocator_metrics.max_load_latency_us,
             }
         return d
 
@@ -241,6 +264,30 @@ class AllocatorMetrics:
     slab_count_gpu: int = 0
     slab_count_cpu: int = 0
     slab_count_nvme: int = 0
+
+    # advanced fragmentation metrics
+    slab_util_std_gpu: float = 0.0
+    slab_util_std_cpu: float = 0.0
+    slab_util_std_nvme: float = 0.0
+    wasted_slabs_gpu: int = 0
+    wasted_slabs_cpu: int = 0
+    wasted_slabs_nvme: int = 0
+    compaction_savings_gpu: int = 0
+    compaction_savings_cpu: int = 0
+    compaction_savings_nvme: int = 0
+    largest_hole_gpu: int = 0
+    largest_hole_cpu: int = 0
+    largest_hole_nvme: int = 0
+    slab_util_hist_gpu: list[int] = field(default_factory=lambda: [])
+    slab_util_hist_cpu: list[int] = field(default_factory=lambda: [])
+    slab_util_hist_nvme: list[int] = field(default_factory=lambda: [])
+
+    # core evaluation metrics
+    cache_hit_rate: float = 0.0
+    avg_save_latency_us: float = 0.0
+    avg_load_latency_us: float = 0.0
+    max_save_latency_us: float = 0.0
+    max_load_latency_us: float = 0.0
 
 
 @dataclass(slots=True)

@@ -78,6 +78,30 @@ def extract_arrays(snapshots: list[dict]) -> dict[str, np.ndarray]:
     elif ts[-1] - ts[0] < 10:
         ts = np.arange(n) * 2.0  # assume ~2s snapshot interval
 
+    util_std_gpu = np.zeros(n); util_std_cpu = np.zeros(n); util_std_nvme = np.zeros(n)
+    wasted_gpu = np.zeros(n); wasted_cpu = np.zeros(n); wasted_nvme = np.zeros(n)
+    hit_rate = np.zeros(n); save_lat = np.zeros(n); load_lat = np.zeros(n)
+    compact_gpu = np.zeros(n); compact_cpu = np.zeros(n); compact_nvme = np.zeros(n)
+    hole_gpu = np.zeros(n); hole_cpu = np.zeros(n); hole_nvme = np.zeros(n)
+    for i, s in enumerate(snapshots):
+        a = s.get("allocator_metrics", s.get("metrics", {}))
+        util_std_gpu[i] = a.get("slab_util_std_gpu", 0)
+        util_std_cpu[i] = a.get("slab_util_std_cpu", 0)
+        util_std_nvme[i] = a.get("slab_util_std_nvme", 0)
+        wasted_gpu[i] = a.get("wasted_slabs_gpu", 0)
+        wasted_cpu[i] = a.get("wasted_slabs_cpu", 0)
+        wasted_nvme[i] = a.get("wasted_slabs_nvme", 0)
+        compact_gpu[i] = a.get("compaction_savings_gpu", 0)
+        compact_cpu[i] = a.get("compaction_savings_cpu", 0)
+        compact_nvme[i] = a.get("compaction_savings_nvme", 0)
+        hole_gpu[i] = a.get("largest_hole_gpu", 0)
+        hole_cpu[i] = a.get("largest_hole_cpu", 0)
+        hole_nvme[i] = a.get("largest_hole_nvme", 0)
+        # core eval metrics
+        hit_rate[i] = a.get("cache_hit_rate", 0)
+        save_lat[i] = a.get("avg_save_latency_us", 0)
+        load_lat[i] = a.get("avg_load_latency_us", 0)
+
     return {
         "ts": ts, "hot": hot, "warm": warm, "cold": cold,
         "gpu_u": gpu_u, "cpu_u": cpu_u, "nvme_u": nvme_u,
@@ -85,6 +109,11 @@ def extract_arrays(snapshots: list[dict]) -> dict[str, np.ndarray]:
         "avg_heat": avg_heat, "pressure": pressure,
         "frag_gpu": frag_gpu, "frag_cpu": frag_cpu, "frag_nvme": frag_nvme,
         "stall": stall, "bw": bw,
+        "util_std_gpu": util_std_gpu, "util_std_cpu": util_std_cpu, "util_std_nvme": util_std_nvme,
+        "wasted_gpu": wasted_gpu, "wasted_cpu": wasted_cpu, "wasted_nvme": wasted_nvme,
+        "compact_gpu": compact_gpu, "compact_cpu": compact_cpu, "compact_nvme": compact_nvme,
+        "hole_gpu": hole_gpu, "hole_cpu": hole_cpu, "hole_nvme": hole_nvme,
+        "hit_rate": hit_rate, "save_lat": save_lat, "load_lat": load_lat,
     }
 
 
@@ -154,6 +183,53 @@ def plot_heat_pressure(ax, d: dict) -> None:
     ax.legend(lines, [l.get_label() for l in lines], loc="upper right")
 
 
+def plot_slab_util_heatmap(ax, d: dict) -> None:
+    """Shows slab utilization standard deviation and wasted slabs over time."""
+    ax2 = ax.twinx()
+    line1, = ax.plot(d["ts"], d["util_std_gpu"], color="#2ca02c", label="GPU util std %")
+    line2, = ax.plot(d["ts"], d["util_std_cpu"], color="#9467bd", label="CPU util std %")
+    line3, = ax.plot(d["ts"], d["util_std_nvme"], color="#8c564b", label="NVMe util std %")
+    bar1 = ax2.bar(d["ts"], d["wasted_gpu"] + d["wasted_cpu"] + d["wasted_nvme"],
+                    width=max(0.5, (d["ts"][-1]-d["ts"][0])/len(d["ts"])*0.8),
+                    color="#d62728", alpha=0.3, label="Wasted slabs (all tiers)")
+    ax.set_ylabel("Utilization Std Dev (%)")
+    ax2.set_ylabel("Wasted Slabs Count")
+    ax.set_xlabel("Time (s)")
+    ax.set_title("Slab Utilization Balance & Wasted Slabs")
+    lines1, labels1 = ax.get_legend_handles_labels()
+    lines2, labels2 = ax2.get_legend_handles_labels()
+    ax.legend(lines1 + lines2, labels1 + labels2, loc="upper right")
+
+
+def plot_compaction_opportunity(ax, d: dict) -> None:
+    ax.plot(d["ts"], d["compact_gpu"], label="GPU slabs reclaimable", color="#2ca02c")
+    ax.plot(d["ts"], d["compact_cpu"], label="CPU slabs reclaimable", color="#9467bd")
+    ax.plot(d["ts"], d["compact_nvme"], label="NVMe slabs reclaimable", color="#8c564b")
+    ax.set_ylabel("Slabs reclaimable via compaction")
+    ax.set_xlabel("Time (s)")
+    ax.set_title("Compaction Opportunity Over Time")
+    ax.set_ylim(bottom=-0.5)
+    ax.legend(loc="upper right")
+
+
+def plot_cache_hit_rate(ax, d: dict) -> None:
+    ax.plot(d["ts"], d["hit_rate"] * 100, color="#2ca02c", linewidth=2)
+    ax.set_ylabel("Cache Hit Rate (%)")
+    ax.set_xlabel("Time (s)")
+    ax.set_title("Prefix Cache Hit Rate Over Time")
+    ax.grid(alpha=0.3)
+
+
+def plot_access_latency(ax, d: dict) -> None:
+    ax.plot(d["ts"], d["save_lat"], label="Save (GPU->CPU)", color="#d62728", marker=".")
+    ax.plot(d["ts"], d["load_lat"], label="Load (CPU->GPU)", color="#1f77b4", marker=".")
+    ax.set_ylabel("Latency (us)")
+    ax.set_xlabel("Time (s)")
+    ax.set_title("KV Cache Access Latency (Save/Load)")
+    ax.legend(loc="upper right")
+    ax.grid(alpha=0.3)
+
+
 def generate_plots(d: dict, output_dir: Path) -> list[str]:
     matplotlib.rcParams.update(STYLE)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -203,6 +279,38 @@ def generate_plots(d: dict, output_dir: Path) -> list[str]:
     plot_heat_pressure(ax, d)
     fig.tight_layout()
     p = str(output_dir / "06_heat_pressure.png")
+    fig.savefig(p, dpi=150)
+    plt.close(fig)
+    paths.append(p)
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    plot_slab_util_heatmap(ax, d)
+    fig.tight_layout()
+    p = str(output_dir / "07_slab_util_balance.png")
+    fig.savefig(p, dpi=150)
+    plt.close(fig)
+    paths.append(p)
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    plot_compaction_opportunity(ax, d)
+    fig.tight_layout()
+    p = str(output_dir / "08_compaction_opportunity.png")
+    fig.savefig(p, dpi=150)
+    plt.close(fig)
+    paths.append(p)
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    plot_cache_hit_rate(ax, d)
+    fig.tight_layout()
+    p = str(output_dir / "09_cache_hit_rate.png")
+    fig.savefig(p, dpi=150)
+    plt.close(fig)
+    paths.append(p)
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    plot_access_latency(ax, d)
+    fig.tight_layout()
+    p = str(output_dir / "10_access_latency.png")
     fig.savefig(p, dpi=150)
     plt.close(fig)
     paths.append(p)

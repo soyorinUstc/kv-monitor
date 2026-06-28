@@ -267,6 +267,80 @@ class SlabAllocator:
     def total_blocks(self) -> int:
         return self._total_blocks
 
+    def slab_utilizations(self) -> list[float]:
+        return [
+            (sum(1 for off in range(self.slab_blocks) if s.bitmap.is_set(off))
+             / self.slab_blocks * 100.0)
+            for s in self._slabs
+        ] if self._slabs else [0.0]
+
+    def worst_slab_util(self) -> float:
+        utils = self.slab_utilizations()
+        return min(utils) if utils else 0.0
+
+    def wasted_slabs(self, threshold_pct: float = 25.0) -> int:
+        return sum(1 for u in self.slab_utilizations() if u < threshold_pct)
+
+    def hole_distribution(self) -> dict[str, int]:
+        result = {"large_holes": 0, "medium": 0, "small": 0}
+        for s in self._slabs:
+            run = 0
+            for off in range(self.slab_blocks):
+                if s.bitmap.is_set(off):
+                    if run >= 16:   result["large_holes"] += 1
+                    elif run >= 4:  result["medium"] += 1
+                    elif run > 0:   result["small"] += 1
+                    run = 0
+                else:
+                    run += 1
+            if run >= 16:   result["large_holes"] += 1
+            elif run >= 4:  result["medium"] += 1
+            elif run > 0:   result["small"] += 1
+        return result
+
+    def compaction_opportunity(self) -> int:
+        used_total = sum(1 for u in self.slab_utilizations() if u > 0)
+        if used_total == 0:
+            return 0
+        total_used = sum(
+            sum(1 for off in range(self.slab_blocks) if s.bitmap.is_set(off))
+            for s in self._slabs
+        )
+        needed = (total_used + self.slab_blocks - 1) // self.slab_blocks
+        return max(0, len(self._slabs) - needed)
+
+    def utilization_std(self) -> float:
+        utils = self.slab_utilizations()
+        if len(utils) < 2:
+            return 0.0
+        import math
+        mean = sum(utils) / len(utils)
+        variance = sum((u - mean) ** 2 for u in utils) / len(utils)
+        return math.sqrt(variance)
+
+    def slab_util_hist(self, num_bins: int = 5) -> list[int]:
+        utils = self.slab_utilizations()
+        if not utils:
+            return [0] * num_bins
+        hist = [0] * num_bins
+        for u in utils:
+            idx = min(int(u / 100.0 * num_bins), num_bins - 1)
+            hist[idx] += 1
+        return hist
+
+    def cleanup_empty_slabs(self) -> int:
+        removed = 0
+        surviving: list[_Slab] = []
+        for s in self._slabs:
+            used = sum(1 for off in range(self.slab_blocks) if s.bitmap.is_set(off))
+            if used == 0:
+                self._total_blocks -= self.slab_blocks
+                removed += 1
+            else:
+                surviving.append(s)
+        self._slabs = surviving
+        return removed
+
 
 class _BitMap:
     def __init__(self, size: int):
@@ -379,6 +453,9 @@ class TieredAllocator:
         self._sync_slab(self.gpu, self._tier_used[StorageTier.GPU])
         self._sync_slab(self.cpu, self._tier_used[StorageTier.CPU])
         self._sync_slab(self.nvme, self._tier_used[StorageTier.NVMe])
+        self.gpu.cleanup_empty_slabs()
+        self.cpu.cleanup_empty_slabs()
+        self.nvme.cleanup_empty_slabs()
 
     def execute(self, plan: MigrationPlan) -> MigrationReport:
         metrics = AllocatorMetrics()
@@ -417,12 +494,30 @@ class TieredAllocator:
         self._sync_all_slabs()
 
         elapsed = time.perf_counter() - t0
+        hd_gpu = self.gpu.hole_distribution()
+        hd_cpu = self.cpu.hole_distribution()
+        hd_nvme = self.nvme.hole_distribution()
         metrics.gpu_frag_pct = self.gpu.fragmentation_pct()
         metrics.cpu_frag_pct = self.cpu.fragmentation_pct()
         metrics.nvme_frag_pct = self.nvme.fragmentation_pct()
         metrics.slab_count_gpu = self.gpu.slab_count()
         metrics.slab_count_cpu = self.cpu.slab_count()
         metrics.slab_count_nvme = self.nvme.slab_count()
+        metrics.slab_util_std_gpu = self.gpu.utilization_std()
+        metrics.slab_util_std_cpu = self.cpu.utilization_std()
+        metrics.slab_util_std_nvme = self.nvme.utilization_std()
+        metrics.wasted_slabs_gpu = self.gpu.wasted_slabs()
+        metrics.wasted_slabs_cpu = self.cpu.wasted_slabs()
+        metrics.wasted_slabs_nvme = self.nvme.wasted_slabs()
+        metrics.compaction_savings_gpu = self.gpu.compaction_opportunity()
+        metrics.compaction_savings_cpu = self.cpu.compaction_opportunity()
+        metrics.compaction_savings_nvme = self.nvme.compaction_opportunity()
+        metrics.largest_hole_gpu = hd_gpu.get("large_holes", 0)
+        metrics.largest_hole_cpu = hd_cpu.get("large_holes", 0)
+        metrics.largest_hole_nvme = hd_nvme.get("large_holes", 0)
+        metrics.slab_util_hist_gpu = self.gpu.slab_util_hist()
+        metrics.slab_util_hist_cpu = self.cpu.slab_util_hist()
+        metrics.slab_util_hist_nvme = self.nvme.slab_util_hist()
         metrics.migration_bytes = total_bytes
         metrics.migration_stall_us = elapsed * 1e6
         metrics.migration_bandwidth_gbps = (
@@ -464,6 +559,9 @@ class TieredAllocator:
         return len(moves)
 
     def metrics(self) -> AllocatorMetrics:
+        hd_gpu = self.gpu.hole_distribution()
+        hd_cpu = self.cpu.hole_distribution()
+        hd_nvme = self.nvme.hole_distribution()
         return AllocatorMetrics(
             gpu_frag_pct=self.gpu.fragmentation_pct(),
             cpu_frag_pct=self.cpu.fragmentation_pct(),
@@ -471,4 +569,19 @@ class TieredAllocator:
             slab_count_gpu=self.gpu.slab_count(),
             slab_count_cpu=self.cpu.slab_count(),
             slab_count_nvme=self.nvme.slab_count(),
+            slab_util_std_gpu=self.gpu.utilization_std(),
+            slab_util_std_cpu=self.cpu.utilization_std(),
+            slab_util_std_nvme=self.nvme.utilization_std(),
+            wasted_slabs_gpu=self.gpu.wasted_slabs(),
+            wasted_slabs_cpu=self.cpu.wasted_slabs(),
+            wasted_slabs_nvme=self.nvme.wasted_slabs(),
+            compaction_savings_gpu=self.gpu.compaction_opportunity(),
+            compaction_savings_cpu=self.cpu.compaction_opportunity(),
+            compaction_savings_nvme=self.nvme.compaction_opportunity(),
+            largest_hole_gpu=hd_gpu.get("large_holes", 0),
+            largest_hole_cpu=hd_cpu.get("large_holes", 0),
+            largest_hole_nvme=hd_nvme.get("large_holes", 0),
+            slab_util_hist_gpu=self.gpu.slab_util_hist(),
+            slab_util_hist_cpu=self.cpu.slab_util_hist(),
+            slab_util_hist_nvme=self.nvme.slab_util_hist(),
         )

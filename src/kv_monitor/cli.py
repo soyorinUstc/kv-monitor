@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import time
 from pathlib import Path
 
 from .allocator import TieredAllocator
+from .adaptive_config import AdaptiveConfig
 from .config import MonitorConfig
 from .exporter import Exporter
 from .heat_calculator import HeatCalculator
@@ -170,6 +172,14 @@ def cmd_monitor(args: argparse.Namespace) -> int:
     calculator = HeatCalculator(monitor_config)
     policy = HeatPolicy(monitor_config)
 
+    if getattr(args, "adaptive", False):
+        ac = AdaptiveConfig.detect(num_layers=args.layers)
+        setattr(args, "max_migrations", ac["max_migrations"])
+        setattr(args, "nvme_quota", ac["nvme_quota"])
+        setattr(args, "slab_blocks", ac["slab_blocks"])
+        print(f"Adaptive config: layers={ac['layers']} max_mig={ac['max_migrations']} "
+              f"nvme_q={ac['nvme_quota']} slab={ac['slab_blocks']}", file=sys.stderr)
+
     print(f"Scraping metrics from {args.metrics_url} ...", file=sys.stderr)
     collector = MetricsCollector(
         metrics_url=args.metrics_url,
@@ -208,7 +218,8 @@ def cmd_monitor(args: argparse.Namespace) -> int:
             cpu_capacity=total_blocks * 2,
             cooling_off_cycles=3,
         )
-        engine = MigrationEngine(tier_tracker, emergency_pressure=0.90, max_migrations_per_cycle=64)
+        engine = MigrationEngine(tier_tracker, emergency_pressure=0.90, max_migrations_per_cycle=getattr(args, "max_migrations", 64),
+                                 nvme_quota=getattr(args, "nvme_quota", None))
         if getattr(args, "with_allocator", False):
             backend_name = "sim" if getattr(args, "sim_backend", False) else "auto"
             allocator = TieredAllocator(
@@ -258,30 +269,54 @@ def cmd_monitor(args: argparse.Namespace) -> int:
                 theta_hot, theta_warm = policy.update(state.kv_cache_pressure)
                 snap = calculator.snapshot(state, theta_hot, theta_warm)
 
-                if engine and tier_tracker:
-                    plan = engine.plan(snap)
-                    snap.migration_plan = plan
-                    if allocator:
-                        report = allocator.execute(plan)
-                        snap.allocator_metrics = report.metrics
-
                 migr_info = ""
                 if engine and tier_tracker:
                     plan = engine.plan(snap)
+                    snap.migration_plan = plan
                     ts = plan.tier_snapshot
+                    # write heat signal for connector to read
+                    try:
+                        import json
+                        heat_signal = {
+                            "cold_count": snap.summary.cold_count,
+                            "hot_count": snap.summary.hot_count,
+                            "avg_heat": snap.summary.avg_heat_score,
+                            "kv_cache_pressure": snap.summary.kv_cache_pressure,
+                            "should_evict_aggressively": snap.summary.kv_cache_pressure > 0.85,
+                            "step": snap.step,
+                            "timestamp": snap.timestamp,
+                        }
+                        with open("/tmp/kvmon_heat.json", "w") as hf:
+                            json.dump(heat_signal, hf)
+                    except Exception:
+                        pass
                     frag_info = ""
-                if allocator:
-                    report = allocator.execute(plan)
-                    am = report.metrics
-                    frag_info = (
-                        f"slabs:GPU={am.slab_count_gpu} "
-                        f"CPU={am.slab_count_cpu} "
-                        f"NVMe={am.slab_count_nvme}  "
-                        f"frag:GPU={am.gpu_frag_pct:.1f}% "
-                        f"CPU={am.cpu_frag_pct:.1f}% "
-                        f"NVMe={am.nvme_frag_pct:.1f}%  "
-                        f"stall={am.migration_stall_us:.0f}us "
-                    )
+                    if allocator:
+                        report = allocator.execute(plan)
+                        snap.allocator_metrics = report.metrics
+                        am = report.metrics
+                        # inject cache_hit_rate from metrics collector
+                        am.cache_hit_rate = metrics_stats.get("cache_hit_rate", 0)
+                        # inject access latency from connector (if available)
+                        try:
+                            if os.path.exists("/tmp/kvmon_latency.json"):
+                                with open("/tmp/kvmon_latency.json") as lf:
+                                    lat = json.load(lf)
+                                am.avg_save_latency_us = lat.get("avg_save_us", 0)
+                                am.avg_load_latency_us = lat.get("avg_load_us", 0)
+                                am.max_save_latency_us = lat.get("max_save_us", 0)
+                                am.max_load_latency_us = lat.get("max_load_us", 0)
+                        except Exception:
+                            pass
+                        frag_info = (
+                            f"slabs:GPU={am.slab_count_gpu} "
+                            f"CPU={am.slab_count_cpu} "
+                            f"NVMe={am.slab_count_nvme}  "
+                            f"frag:GPU={am.gpu_frag_pct:.1f}% "
+                            f"CPU={am.cpu_frag_pct:.1f}% "
+                            f"NVMe={am.nvme_frag_pct:.1f}%  "
+                            f"stall={am.migration_stall_us:.0f}us "
+                        )
                     migr_info = (
                         f"GPU:{ts.gpu_used}/{ts.gpu_capacity}  "
                         f"CPU:{ts.cpu_used}/{ts.cpu_capacity}  "
@@ -312,6 +347,12 @@ def cmd_monitor(args: argparse.Namespace) -> int:
                 )
 
                 snapshots.append(snap)
+
+                if getattr(args, "auto_defrag", False) and len(snapshots) % 10 == 0 and allocator:
+                    for tier in [StorageTier.GPU, StorageTier.CPU, StorageTier.NVMe]:
+                        m = allocator.defragment(tier)
+                        if m > 0:
+                            print(f"  [defrag {tier.value}] compacted {m} blocks", file=sys.stderr)
 
                 if args.format in ("table",):
                     exporter.export([snap])
@@ -360,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
     sim_parser.add_argument("--with-migration", action="store_true", default=False, help="Enable migration planning (Task 2)")
     sim_parser.add_argument("--with-allocator", action="store_true", default=False, help="Enable storage allocator (Task 3)")
     sim_parser.add_argument("--slab-blocks", type=int, default=256, help="Blocks per slab for allocator")
+    sim_parser.add_argument("--max-migrations", type=int, default=64, help="Max migrations per cycle for migration engine")
+    sim_parser.add_argument("--nvme-quota", type=int, default=None, help="NVMe migration quota (default: max_migrations//2)")
     sim_parser.add_argument("--sim-backend", action="store_true", default=False, help="Force simulation backend (default: auto-detect CUDA)")
 
     mon_parser = sub.add_parser("monitor", help="Monitor a running vLLM instance")
@@ -378,8 +421,12 @@ def main(argv: list[str] | None = None) -> int:
     mon_parser.add_argument("--with-migration", action="store_true", default=False, help="Enable migration planning (Task 2)")
     mon_parser.add_argument("--with-allocator", action="store_true", default=False, help="Enable storage allocator (Task 3)")
     mon_parser.add_argument("--slab-blocks", type=int, default=256, help="Blocks per slab for allocator")
+    mon_parser.add_argument("--max-migrations", type=int, default=64, help="Max migrations per cycle for migration engine")
+    mon_parser.add_argument("--nvme-quota", type=int, default=None, help="NVMe migration quota (default: max_migrations//2)")
     mon_parser.add_argument("--sim-backend", action="store_true", default=False, help="Force simulation backend (default: auto-detect CUDA)")
     mon_parser.add_argument("--max-snapshots", type=int, default=0, help="Auto-exit after N snapshots (0=run forever)")
+    mon_parser.add_argument("--adaptive", action="store_true", default=True, help="Auto-detect optimal params from model structure")
+    mon_parser.add_argument("--auto-defrag", action="store_true", default=True, help="Auto-defragment every 10 cycles")
 
     args = parser.parse_args(argv)
 
